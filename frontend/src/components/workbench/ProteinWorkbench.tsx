@@ -13,7 +13,7 @@ import { ExploreSidebar } from "@/components/workbench/ExploreSidebar";
 import { WorkbenchShell } from "@/components/workbench/WorkbenchShell";
 import type { WorkbenchMode } from "@/components/workbench/TopNav";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { buildApiUrl, fetchWithRetry } from "@/lib/api";
+import { buildApiUrl, ensureBackendAwake, fetchWithRetry } from "@/lib/api";
 import { getCompareSession, type CompareSessionEntry } from "@/lib/compareSession";
 import {
   listSavedRuns,
@@ -582,6 +582,14 @@ function ProteinWorkbenchState({
     setError(null);
     setStatus({ label: "Analyzing structure", detail: "Sending coordinates to the backend contact pipeline." });
 
+    // Wake up backend if cold (Render free tier)
+    await ensureBackendAwake(() => {
+      setStatus({
+        label: "Waking up server",
+        detail: "Backend is cold starting. This takes ~30 seconds on first use...",
+      });
+    });
+
     try {
       const timingStarted = performance.now();
       const formStarted = performance.now();
@@ -674,6 +682,14 @@ function ProteinWorkbenchState({
     setContactFilter("all");
     setResultsTab("overview");
 
+    // Wake up backend if cold (Render free tier)
+    await ensureBackendAwake(() => {
+      setStatus({
+        label: "Waking up server",
+        detail: "Backend is cold starting. This takes ~30 seconds on first use...",
+      });
+    });
+
     try {
       const timingStarted = performance.now();
       const requestStarted = performance.now();
@@ -765,6 +781,14 @@ function ProteinWorkbenchState({
     setViewerColorMode("structure");
     setContactFilter("all");
     setResultsTab("overview");
+
+    // Wake up backend if cold (Render free tier)
+    await ensureBackendAwake(() => {
+      setStatus({
+        label: "Waking up server",
+        detail: "Backend is cold starting. This takes ~30 seconds on first use...",
+      });
+    });
 
     try {
       const timingStarted = performance.now();

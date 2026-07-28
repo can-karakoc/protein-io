@@ -13,6 +13,41 @@ interface FetchWithRetryOptions extends RequestInit {
 }
 
 /**
+ * Wake up the backend server if it's on Render free tier (cold start).
+ * Pings /health endpoint with a short timeout to check if server is responsive.
+ * Returns true if server is already warm, false if it needed to wake up.
+ */
+export async function ensureBackendAwake(
+  onWaking?: () => void,
+): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000); // 3 second quick check
+
+    const response = await fetch(buildApiUrl("/health"), {
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+    return response.ok;
+  } catch (error) {
+    // Backend is cold - notify caller and send wake-up ping
+    if (onWaking) {
+      onWaking();
+    }
+
+    // Send wake-up ping with longer timeout (no await - fire and forget)
+    fetch(buildApiUrl("/health"), {
+      signal: AbortSignal.timeout(60000), // 60s for cold start
+    }).catch(() => {
+      // Ignore errors - this is just a wake-up ping
+    });
+
+    return false;
+  }
+}
+
+/**
  * Fetch with timeout and retry logic for handling Render free tier cold starts.
  *
  * Default behavior:
