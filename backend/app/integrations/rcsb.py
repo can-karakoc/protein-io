@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -58,14 +59,24 @@ def fetch_metadata(pdb_id: str) -> StructureMetadata:
         return fetch_removed_metadata(pdb_id)
 
     entity_ids = entry.get("rcsb_entry_container_identifiers", {}).get("polymer_entity_ids") or []
-    organisms = sorted(
-        {
-            organism
-            for entity_id in entity_ids
-            for organism in fetch_entity_organisms(pdb_id, str(entity_id))
-            if organism
-        }
-    )
+
+    # Fetch organism data in PARALLEL instead of sequential (huge speedup for multi-entity structures)
+    organisms_set = set()
+    if entity_ids:
+        with ThreadPoolExecutor(max_workers=min(8, len(entity_ids))) as executor:
+            # Submit all organism fetch tasks in parallel
+            future_to_entity = {
+                executor.submit(fetch_entity_organisms, pdb_id, str(entity_id)): entity_id
+                for entity_id in entity_ids
+            }
+            # Collect results as they complete
+            for future in as_completed(future_to_entity):
+                try:
+                    organisms = future.result()
+                    organisms_set.update(organism for organism in organisms if organism)
+                except Exception:
+                    # Skip failed entity fetches - don't fail the whole metadata request
+                    pass
 
     return StructureMetadata(
         source="rcsb",
@@ -74,7 +85,7 @@ def fetch_metadata(pdb_id: str) -> StructureMetadata:
         title=entry.get("struct", {}).get("title"),
         method=first_experimental_method(entry),
         resolution_angstrom=first_resolution(entry),
-        organism=", ".join(organisms) if organisms else None,
+        organism=", ".join(sorted(organisms_set)) if organisms_set else None,
         deposition_date=entry.get("rcsb_accession_info", {}).get("deposit_date"),
         rcsb_url=f"https://www.rcsb.org/structure/{pdb_id}",
         entity_count=len(entity_ids) or None,
