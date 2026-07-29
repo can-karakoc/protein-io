@@ -15,3 +15,10 @@ services:
       # Disable the Anthropic-backed chat endpoint on the public deployment.
       - key: CHAT_ENABLED
         value: "false"
+
+  # Keep the backend warm by pinging every 14 minutes (Render free tier spins down after 15 min of inactivity)
+  - type: cron
+    name: protein-io-keep-alive
+    schedule: "*/14 * * * *"
+    buildCommand: ""
+    startCommand: curl -f https://protein-interaction-explorer-api.onrender.com/health || exit 0

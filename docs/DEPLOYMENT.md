@@ -60,6 +60,19 @@ Render setup:
 4. Let Render generate the backend `onrender.com` URL.
 5. After Vercel deploys the frontend, set `FRONTEND_ORIGIN` in Render.
 
+### Free Tier Cold Start Mitigation
+
+Render free tier spins down services after 15 minutes of inactivity, causing 30-50 second cold starts on the next request. The `render.yaml` includes a cron job that pings `/health` every 14 minutes to keep the backend warm during active hours.
+
+**Cron service**: `protein-io-keep-alive` runs `*/14 * * * *` (every 14 minutes).
+
+**Limitations**:
+- Cron jobs on Render free tier may have reliability issues
+- Still possible to get cold starts if cron fails or during deployment
+- For production use, upgrade to Render Starter plan ($7/month) for always-on instances
+
+The frontend already has retry logic (`fetchWithRetry`) and cold start detection (`ensureBackendAwake`) to handle occasional cold starts gracefully.
+
 ## Required Environment Variables
 
 Frontend on Vercel:

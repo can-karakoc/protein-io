@@ -1,6 +1,6 @@
 "use client";
 
-import { Database, Download, X } from "lucide-react";
+import { Database, Download, X, ServerCrash } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
@@ -313,7 +313,7 @@ function ProteinWorkbenchState({
     seed?.savedAt ?? null,
   );
   const [error, setError] = useState<WorkbenchError>(null);
-  const [, setStatus] = useState<WorkbenchStatus>(null);
+  const [status, setStatus] = useState<WorkbenchStatus>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isRcsbLoading, setIsRcsbLoading] = useState(false);
   const [isAlphaFoldLoading, setIsAlphaFoldLoading] = useState(false);
@@ -1128,7 +1128,7 @@ function ProteinWorkbenchState({
             })()}
 
             {/* Loading overlay */}
-            {isAnyLoading && <LoadingOverlay statusLabel={viewerStatusLabel} />}
+            {isAnyLoading && <LoadingOverlay statusLabel={viewerStatusLabel} status={status} />}
           </div>
 
           {/* Results column — flex wrapper; scroll lives inside ResultsPanel */}
@@ -1355,7 +1355,7 @@ const LOADING_LINES = [
   "Finalising analysis…",
 ];
 
-function LoadingOverlay({ statusLabel }: { statusLabel: string | null }) {
+function LoadingOverlay({ statusLabel, status }: { statusLabel: string | null; status: WorkbenchStatus }) {
   const [lineIndex, setLineIndex] = useState(0);
 
   useEffect(() => {
@@ -1364,6 +1364,8 @@ function LoadingOverlay({ statusLabel }: { statusLabel: string | null }) {
     }, 1400);
     return () => clearInterval(id);
   }, []);
+
+  const isColdStart = status?.label === "Waking up server" || status?.label === "Server is waking up";
 
   const headline = statusLabel === "Fetching from RCSB…" || statusLabel === "Fetching from AlphaFold…"
     ? "Fetching! Hold on tight…"
@@ -1376,7 +1378,24 @@ function LoadingOverlay({ statusLabel }: { statusLabel: string | null }) {
       <p className="text-pio-4xl font-semibold text-[#14140f] tracking-tight">
         {headline}
       </p>
-      <p className="mt-2 text-sm text-[#6b6f63]">This might take a minute.</p>
+      <p className="mt-2 text-sm text-[#6b6f63]">
+        {isColdStart ? "Backend is waking up (cold start)…" : "This might take a minute."}
+      </p>
+
+      {/* Cold start indicator */}
+      {isColdStart && (
+        <div className="mt-6 flex flex-col items-center gap-3 px-6 py-4 rounded-[12px] bg-[var(--pio-amber-pale)] border border-[var(--pio-amber-deep)]/20 max-w-md shadow-sm">
+          <div className="flex items-center gap-2.5">
+            <ServerCrash className="h-4 w-4 text-[var(--pio-amber-deep)] animate-pulse" />
+            <p className="text-sm font-semibold text-[var(--pio-amber-deep)]">Backend Cold Start</p>
+          </div>
+          <p className="text-xs text-[#6b6f63] text-center leading-relaxed">
+            The server was asleep and is waking up. This takes ~30 seconds on first use.
+            <br />
+            <span className="font-medium">Your structure will load automatically when ready.</span>
+          </p>
+        </div>
+      )}
     </div>
   );
 }
