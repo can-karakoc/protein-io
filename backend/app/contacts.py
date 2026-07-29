@@ -53,9 +53,9 @@ def calculate_contacts(
             if contact_type is None:
                 continue
 
+            # Calculate exact distance for the contact record
+            # Note: NeighborSearch already filtered by cutoff, so no need to check distance > cutoff
             distance = round(atom_distance(atom_a, atom_b), 3)
-            if distance > cutoff_angstrom:
-                continue
 
             key, ordered_a, ordered_b = contact_key(atom_a, atom_b, contact_type)
             existing = closest_by_pair.get(key)
@@ -94,6 +94,8 @@ def find_water_bridges(structure: StructureData) -> list[WaterBridgeRecord]:
     A bridge exists when a single HOH oxygen is within WATER_BRIDGE_CUTOFF of
     at least one protein atom AND at least one ligand atom. Reports the closest
     protein and ligand atom for each bridging water molecule.
+
+    Optimized to use spatial indexing (NeighborSearch) instead of O(n²) brute force.
     """
     protein_atoms = [a for a in structure.atoms if a.residue_kind == "protein" and not is_hydrogen_atom(a)]
     ligand_atoms  = [a for a in structure.atoms if a.residue_kind == "ligand"  and not is_hydrogen_atom(a)]
@@ -102,43 +104,53 @@ def find_water_bridges(structure: StructureData) -> list[WaterBridgeRecord]:
     if not (water_atoms and protein_atoms and ligand_atoms):
         return []
 
+    # Build spatial index for efficient neighbor queries (optimization: avoid O(n²))
+    all_relevant_atoms = protein_atoms + ligand_atoms
+    neighbor_index = build_neighbor_search_index(all_relevant_atoms, cutoff_angstrom=WATER_BRIDGE_CUTOFF)
+
     bridges: list[WaterBridgeRecord] = []
 
     for water in water_atoms:
-        best_protein: tuple[AtomRecord, float] | None = None
-        for pa in protein_atoms:
-            d = atom_distance(water, pa)
-            if d <= WATER_BRIDGE_CUTOFF and (best_protein is None or d < best_protein[1]):
-                best_protein = (pa, d)
+        # Use Gemmi spatial search directly (water atoms not in the index)
+        water_pos = gemmi.Position(water.x, water.y, water.z)
+        nearby_marks = neighbor_index.search.find_atoms(water_pos, radius=WATER_BRIDGE_CUTOFF)
 
-        if best_protein is None:
+        # Convert marks to AtomRecords and filter by type
+        nearby_protein = []
+        nearby_ligand = []
+
+        for mark in nearby_marks:
+            atom_record = neighbor_index.atom_lookup.get((mark.chain_idx, mark.residue_idx, mark.atom_idx))
+            if atom_record is not None:
+                if atom_record.residue_kind == "protein":
+                    nearby_protein.append(atom_record)
+                elif atom_record.residue_kind == "ligand":
+                    nearby_ligand.append(atom_record)
+
+        if not nearby_protein or not nearby_ligand:
             continue
 
-        best_ligand: tuple[AtomRecord, float] | None = None
-        for la in ligand_atoms:
-            d = atom_distance(water, la)
-            if d <= WATER_BRIDGE_CUTOFF and (best_ligand is None or d < best_ligand[1]):
-                best_ligand = (la, d)
+        # Find closest protein and ligand atoms among the nearby candidates
+        best_protein = min(nearby_protein, key=lambda a: atom_distance(water, a))
+        best_ligand = min(nearby_ligand, key=lambda a: atom_distance(water, a))
 
-        if best_ligand is None:
-            continue
+        dp = atom_distance(water, best_protein)
+        dl = atom_distance(water, best_ligand)
 
-        pa, dp = best_protein
-        la, dl = best_ligand
         bridges.append(WaterBridgeRecord(
             water_chain=water.chain_id,
             water_residue=water.residue_id,
             water_residue_number=water.residue_number,
-            protein_chain=pa.chain_id,
-            protein_residue=pa.residue_id,
-            protein_residue_name=pa.residue_name,
-            protein_atom=pa.name,
+            protein_chain=best_protein.chain_id,
+            protein_residue=best_protein.residue_id,
+            protein_residue_name=best_protein.residue_name,
+            protein_atom=best_protein.name,
             dist_to_protein=round(dp, 3),
-            ligand_chain=la.chain_id,
-            ligand_residue=la.residue_id,
-            ligand_residue_number=la.residue_number,
-            ligand_residue_name=la.residue_name,
-            ligand_atom=la.name,
+            ligand_chain=best_ligand.chain_id,
+            ligand_residue=best_ligand.residue_id,
+            ligand_residue_number=best_ligand.residue_number,
+            ligand_residue_name=best_ligand.residue_name,
+            ligand_atom=best_ligand.name,
             dist_to_ligand=round(dl, 3),
         ))
 
