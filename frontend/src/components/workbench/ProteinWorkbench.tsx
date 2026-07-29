@@ -12,6 +12,7 @@ import { LigandsWorkspace } from "@/components/workbench/LigandsWorkspace";
 import { ExploreSidebar } from "@/components/workbench/ExploreSidebar";
 import { WorkbenchShell } from "@/components/workbench/WorkbenchShell";
 import type { WorkbenchMode } from "@/components/workbench/TopNav";
+import { PerformanceMonitor, logPerformanceMetric } from "@/components/debug/PerformanceMonitor";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { buildApiUrl, ensureBackendAwake, fetchWithRetry } from "@/lib/api";
 import { getCompareSession, type CompareSessionEntry } from "@/lib/compareSession";
@@ -318,6 +319,20 @@ function ProteinWorkbenchState({
   const [isRcsbLoading, setIsRcsbLoading] = useState(false);
   const [isAlphaFoldLoading, setIsAlphaFoldLoading] = useState(false);
   const [savedRuns, setSavedRuns] = useState<SavedRunMeta[]>(() => listSavedRuns());
+
+  // Performance monitoring (private - only visible with ?debug=true)
+  const [showPerfMonitor, setShowPerfMonitor] = useState(false);
+
+  useEffect(() => {
+    // Check for ?debug=true in URL or localStorage
+    const params = new URLSearchParams(window.location.search);
+    const debugEnabled = params.get("debug") === "true" || localStorage.getItem("pio_debug_mode") === "true";
+
+    if (debugEnabled) {
+      setShowPerfMonitor(true);
+      localStorage.setItem("pio_debug_mode", "true");
+    }
+  }, []);
 
   // Persist the active results tab whenever it changes so reload restores it
   useEffect(() => {
@@ -1342,6 +1357,16 @@ function ProteinWorkbenchState({
         </motion.div>
       )}
     </AnimatePresence>
+
+    {/* Performance Monitor (private - only visible with ?debug=true) */}
+    {showPerfMonitor && (
+      <PerformanceMonitor
+        onClose={() => {
+          setShowPerfMonitor(false);
+          localStorage.removeItem("pio_debug_mode");
+        }}
+      />
+    )}
 
     </>
   );
@@ -3031,10 +3056,14 @@ function elapsedMs(startedAt: number) {
 }
 
 function logTiming(label: string, startedAt: number, details: Record<string, number | string>) {
+  const total_ms = elapsedMs(startedAt);
   console.info(`[protein.io timing] ${label}`, {
-    total_ms: elapsedMs(startedAt),
+    total_ms,
     ...details,
   });
+
+  // Also send to performance monitor if enabled
+  logPerformanceMetric(label, total_ms, details);
 }
 
 function downloadCsv(csv: string, filename: string) {
