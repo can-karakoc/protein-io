@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import ssl
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+import certifi
 
 from app.models import StructureMetadata
 
@@ -15,6 +19,13 @@ PDB_ID_PATTERN = re.compile(r"^[A-Za-z0-9]{4}$")
 RCSB_DATA_API = "https://data.rcsb.org/rest/v1/core"
 RCSB_FILES_API = "https://files.rcsb.org/download"
 DEFAULT_TIMEOUT_SECONDS = 15
+
+logger = logging.getLogger(__name__)
+
+# RCSB moved to an SSL.com certificate chained to "SSL.com TLS RSA Root CA 2022"
+# (Nov 2026). The Render host's system CA store doesn't trust that root, so every
+# request failed TLS verification. Verify against certifi's up-to-date bundle instead.
+_SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 
 class RcsbFetchError(ValueError):
@@ -147,13 +158,14 @@ def get_json(url: str) -> dict[str, Any]:
 def get_bytes(url: str) -> bytes:
     request = Request(url, headers={"User-Agent": "protein-interaction-explorer/0.1"})
     try:
-        with urlopen(request, timeout=DEFAULT_TIMEOUT_SECONDS) as response:
+        with urlopen(request, timeout=DEFAULT_TIMEOUT_SECONDS, context=_SSL_CONTEXT) as response:
             return response.read()
     except HTTPError as exc:
         if exc.code == 404:
             raise RcsbFetchError("No RCSB entry was found for that PDB ID.") from exc
         raise RcsbFetchError(f"RCSB request failed with status {exc.code}.") from exc
     except URLError as exc:
+        logger.warning("RCSB request to %s failed: %r", url, exc.reason)
         raise RcsbFetchError("Could not reach RCSB. Please try again later.") from exc
     except TimeoutError as exc:
         raise RcsbFetchError("RCSB request timed out. Please try again later.") from exc
