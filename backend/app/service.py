@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 
 from app.contacts import calculate_contacts, find_water_bridges
@@ -20,10 +20,13 @@ class AnalysisTiming:
     parse_ms: float
     contacts_ms: float
     response_ms: float
+    # Per-step breakdown (ms), e.g. {"bsa": 95.1, "ligand_validity": 310.4}. Steps run
+    # inside the phases above, except "clashes", which runs between contacts and response.
+    steps: dict[str, float] = field(default_factory=dict)
 
     @property
     def total_ms(self) -> float:
-        return self.parse_ms + self.contacts_ms + self.response_ms
+        return self.parse_ms + self.contacts_ms + self.steps.get("clashes", 0.0) + self.response_ms
 
     def as_header_value(self, read_ms: float | None = None) -> str:
         parts = []
@@ -37,6 +40,7 @@ class AnalysisTiming:
                 f"analysis_ms={self.total_ms:.2f}",
             ]
         )
+        parts.extend(f"{name}_ms={ms:.2f}" for name, ms in self.steps.items())
         return ", ".join(parts)
 
 
@@ -339,6 +343,14 @@ def compute_ligand_validity(content: bytes, filename: str | None) -> list:
         return []
 
 
+def _timed(steps: dict[str, float], name: str, fn, *args, **kwargs):
+    started = perf_counter()
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        steps[name] = steps.get(name, 0.0) + elapsed_ms(started)
+
+
 def analyze_pdb_content_with_timing(
     content: bytes,
     filename: str | None = None,
@@ -356,6 +368,7 @@ def analyze_pdb_content_with_timing(
     batch requests). Fails soft: validity errors are logged and skipped.
     """
     structure_id = structure_id_from_filename(filename)
+    steps: dict[str, float] = {}
 
     parse_started = perf_counter()
     structure = parse_pdb_content(
@@ -382,18 +395,18 @@ def analyze_pdb_content_with_timing(
 
     # Proper steric clashes (VDW overlap between non-bonded atoms). Tag the matching
     # contact rows *before* trust labels so the "possible-clash" label reflects real clashes.
-    clashes = _compute_clashes(structure)
+    clashes = _timed(steps, "clashes", _compute_clashes, structure)
     contacts = _mark_clash_contacts(contacts, clashes)
 
     response_started = perf_counter()
     is_predicted = metadata is not None and metadata.source in PREDICTED_SOURCES
-    confidence, residue_confidences, confidence_warnings = analyze_plddt_confidence(
-        structure, force_predicted=is_predicted
+    confidence, residue_confidences, confidence_warnings = _timed(
+        steps, "confidence", analyze_plddt_confidence, structure, force_predicted=is_predicted
     )
     confidence_lookup = build_confidence_lookup(residue_confidences)
     contacts = annotate_contacts_with_confidence(contacts, confidence_lookup)
     summary = structure.summary.model_copy(update={"contact_count": len(contacts)})
-    interface_analysis = analyze_interfaces(contacts, residue_confidences)
+    interface_analysis = _timed(steps, "interfaces", analyze_interfaces, contacts, residue_confidences)
 
     pae_matrix = None
     if pae is not None and pae.matrix:
@@ -402,17 +415,18 @@ def analyze_pdb_content_with_timing(
 
     # Interface buried surface area (dSASA) — heavy, so only on the interactive path.
     if include_validity and interface_analysis and interface_analysis.chain_pairs:
-        interface_analysis = _add_interface_bsa(interface_analysis, content)
+        interface_analysis = _timed(steps, "bsa", _add_interface_bsa, interface_analysis, content)
 
     ligand_validity: list = []
     if include_validity and structure.ligands:
-        ligand_validity = compute_ligand_validity(content, filename)
+        ligand_validity = _timed(steps, "ligand_validity", compute_ligand_validity, content, filename)
 
-    secondary_structure = _compute_secondary_structure(structure.atoms)
-    pockets = _compute_pockets(structure.atoms) if include_validity else []
+    secondary_structure = _timed(steps, "secondary_structure", _compute_secondary_structure, structure.atoms)
+    pockets = _timed(steps, "pockets", _compute_pockets, structure.atoms) if include_validity else []
     antibody = (
-        _compute_antibody(
-            structure.atoms, residue_confidences, contacts, {c.id for c in structure.chains}
+        _timed(
+            steps, "antibody", _compute_antibody,
+            structure.atoms, residue_confidences, contacts, {c.id for c in structure.chains},
         )
         if include_validity
         else None
@@ -424,6 +438,8 @@ def analyze_pdb_content_with_timing(
         update={"possible_clash_count": len(clashes), "possible_clashes": clashes}
     )
 
+    model_started = perf_counter()
+    ligand_interactions = summarize_ligand_interactions(contacts, water_bridges=water_bridges, ligands=structure.ligands)
     response = AnalysisResponse(
         summary=summary,
         metadata=metadata,
@@ -433,7 +449,7 @@ def analyze_pdb_content_with_timing(
         pae=pae,
         pae_matrix=pae_matrix,
         interaction_summary=interaction_summary,
-        ligand_interactions=summarize_ligand_interactions(contacts, water_bridges=water_bridges, ligands=structure.ligands),
+        ligand_interactions=ligand_interactions,
         ligand_validity=ligand_validity,
         secondary_structure=secondary_structure,
         pockets=pockets,
@@ -445,6 +461,7 @@ def analyze_pdb_content_with_timing(
         interface_analysis=interface_analysis,
         warnings=[*structure.warnings, *contact_warnings, *confidence_warnings, *(pae_warnings or [])],
     )
+    steps["build_response"] = elapsed_ms(model_started)
     response_ms = elapsed_ms(response_started)
 
     return TimedAnalysis(
@@ -453,6 +470,7 @@ def analyze_pdb_content_with_timing(
             parse_ms=parse_ms,
             contacts_ms=contacts_ms,
             response_ms=response_ms,
+            steps=steps,
         ),
     )
 
